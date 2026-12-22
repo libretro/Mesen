@@ -1075,7 +1075,7 @@ extern "C" {
 
 	RETRO_API bool retro_load_game(const struct retro_game_info *game)
 	{
-		char *saveFolder;
+		char *saveFolder = NULL;
 		char *systemFolder;
 		if(!env_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &systemFolder) || !systemFolder)
 			return false;
@@ -1095,7 +1095,7 @@ extern "C" {
 		// /system/HdPacks/*
 		// /saves/*.sav
 		FolderUtilities::SetHomeFolder(systemFolder);
-		FolderUtilities::SetFolderOverrides(saveFolder, "", "");
+		FolderUtilities::SetFolderOverrides(saveFolder ? saveFolder : "", "", "");
 
 		update_settings();
 
