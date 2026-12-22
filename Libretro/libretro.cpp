@@ -723,8 +723,10 @@ extern "C" {
 		_console->GetSaveStateManager()->SaveState(ss);
 		
 		string saveStateData = ss.str();
+		if(saveStateData.size() > size)
+			return false;
 		memset(data, 0, size);
-		memcpy(data, saveStateData.c_str(), std::min(size, saveStateData.size()));
+		memcpy(data, saveStateData.data(), saveStateData.size());
 
 		return true;
 	}
