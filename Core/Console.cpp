@@ -141,6 +141,10 @@ void Console::SaveBatteries()
 bool Console::LoadMatchingRom(string romName, HashInfo hashInfo)
 {
 	if(_initialized) {
+		auto* disk = dynamic_cast<FDS*>(_mapper.get());
+		if(disk && disk->KeepsMountedDisk() && GetRomInfo().Hash.Sha1 != hashInfo.Sha1)
+			return false;
+
 		string currentRomFilepath = GetRomPath().GetFilePath();
 		if(!currentRomFilepath.empty()) {
 			HashInfo gameHashInfo = GetRomInfo().Hash;
@@ -211,7 +215,8 @@ bool Console::Initialize(VirtualFile &romFile)
 	return Initialize(romFile, patchFile);
 }
 
-bool Console::Initialize(VirtualFile &romFile, VirtualFile &patchFile, bool forPowerCycle)
+bool Console::Initialize(VirtualFile &romFile, VirtualFile &patchFile, bool forPowerCycle,
+	bool deferFdsIps, bool reloading)
 {
 	if(romFile.IsValid()) {
 		if(!_romFilepath.empty() && _mapper) {
@@ -228,6 +233,16 @@ bool Console::Initialize(VirtualFile &romFile, VirtualFile &patchFile, bool forP
 
 		RomData romData;
 		shared_ptr<BaseMapper> mapper = MapperFactory::InitializeFromFile(shared_from_this(), romFile, romData);
+		auto* mountedDisk = reloading ? dynamic_cast<FDS*>(_mapper.get()) : nullptr;
+		auto* disk = dynamic_cast<FDS*>(mapper.get());
+		if(mountedDisk && mountedDisk->KeepsMountedDisk()) {
+			if(!disk || !mountedDisk->HasDiskBase(romData.RawData)) {
+				MessageManager::Log("[FDS] Disk image could not be reloaded; keeping the mounted disk.");
+				mapper.reset();
+			}
+		} else {
+			mountedDisk = nullptr;
+		}
 		if(mapper) {
 			bool isDifferentGame = _romFilepath != (string)romFile || _patchFilename != (string)patchFile;
 
@@ -247,7 +262,11 @@ bool Console::Initialize(VirtualFile &romFile, VirtualFile &patchFile, bool forP
 			_apu.reset(new APU(shared_from_this()));
 
 			_mapper->SetConsole(shared_from_this());
+			if(disk && (deferFdsIps || mountedDisk))
+				disk->DeferIpsLoad();
 			_mapper->Initialize(romData);
+			if(mountedDisk)
+				disk->KeepMountedDisk(*mountedDisk);
 			if(!isDifferentGame && forPowerCycle) {
 				_mapper->CopyPrgChrRom(previousMapper);
 			}
@@ -456,7 +475,7 @@ void Console::ReloadRom(bool forPowerCycle)
 	if(_initialized && !_romFilepath.empty()) {
 		VirtualFile romFile = _romFilepath;
 		VirtualFile patchFile = _patchFilename;
-		Initialize(romFile, patchFile, forPowerCycle);
+		Initialize(romFile, patchFile, forPowerCycle, false, true);
 	}
 }
 

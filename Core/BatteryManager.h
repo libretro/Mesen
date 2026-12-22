@@ -19,6 +19,7 @@ class BatteryManager
 private:
 	string _romName;
 	bool _saveEnabled;
+	bool _persistenceEnabled = true;
 	string GetBasePath();
 
 	std::weak_ptr<IBatteryProvider> _provider;
@@ -28,10 +29,12 @@ public:
 	void Initialize(string romName);
 
 	void SetSaveEnabled(bool enabled);
+	void SetPersistenceEnabled(bool enabled) { _persistenceEnabled = enabled; }
 	
 	void SetBatteryProvider(std::shared_ptr<IBatteryProvider> provider);
 	void SetBatteryRecorder(std::shared_ptr<IBatteryRecorder> recorder);
 	
+	string GetBatteryName(const string& extension);
 	void SaveBattery(string extension, uint8_t* data, uint32_t length);
 	
 	vector<uint8_t> LoadBattery(string extension);

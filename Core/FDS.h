@@ -76,6 +76,13 @@ private:
 
 	bool _gameStarted = false;
 	bool _needSave = false;
+	bool _deferIpsLoad = false;
+	bool _frontendOwnsIps = false;
+	bool _allowNativeIpsWrite = true;
+	bool _orgDiskComplete = true;
+	vector<uint8_t> _saveBlob;
+
+	void LoadLegacyIps();
 
 protected:
 	virtual uint16_t GetPRGPageSize() override { return 0x2000; }
@@ -88,7 +95,6 @@ protected:
 
 	void InitMapper() override;
 	void InitMapper(RomData &romData) override;
-	void LoadDiskData(vector<uint8_t> ipsData = vector<uint8_t>());
 	vector<uint8_t> CreateIpsPatch();
 	void Reset(bool softReset) override;
 
@@ -114,6 +120,15 @@ public:
 	~FDS();
 
 	void SaveBattery() override;
+	void DeferIpsLoad() { _deferIpsLoad = true; }
+	void SetIpsOwner(bool frontendOwnsIps, bool allowNativeIpsWrite);
+	bool KeepsMountedDisk() const { return _frontendOwnsIps || !_allowNativeIpsWrite; }
+	bool HasDiskBase(const vector<uint8_t>& rawData) const { return _fdsRawData == rawData; }
+	void KeepMountedDisk(FDS& previous);
+	size_t GetSaveBlobSize();
+	size_t GetDiskStateSizeReserve() const;
+	bool CopySaveBlob(void* data, size_t size);
+	bool LoadSaveBlob(const void* data, size_t size);
 	ConsoleFeatures GetAvailableFeatures() override;
 
 	uint32_t GetSideCount();

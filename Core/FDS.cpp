@@ -25,30 +25,106 @@ void FDS::InitMapper(RomData &romData)
 {
 	_audio.reset(new FdsAudio(_console));
 	_romFilepath = romData.Info.Filename;
-	_fdsDiskSides = romData.FdsDiskData;
-	_fdsDiskHeaders = romData.FdsDiskHeaders;
-	_fdsRawData = romData.RawData;
+	_fdsRawData = std::move(romData.RawData);
 
 	FdsLoader loader;
-	loader.LoadDiskData(_fdsRawData, _orgDiskSides, _orgDiskHeaders);
-	
-	//Apply save data (saved as an IPS file), if found
-	vector<uint8_t> ipsData = _console->GetBatteryManager()->LoadBattery(".ips");
-	LoadDiskData(ipsData);
+	_orgDiskComplete = loader.LoadDiskData(_fdsRawData, _orgDiskSides, _orgDiskHeaders);
+	_fdsDiskSides = _orgDiskSides;
+	_fdsDiskHeaders = _orgDiskHeaders;
+	if(!_deferIpsLoad)
+		LoadLegacyIps();
 }
 
-void FDS::LoadDiskData(vector<uint8_t> ipsData)
+void FDS::LoadLegacyIps()
 {
-	_fdsDiskSides.clear();
-	_fdsDiskHeaders.clear();
-	
-	FdsLoader loader;
+	vector<uint8_t> ipsData = _console->GetBatteryManager()->LoadBattery(".ips");
 	vector<uint8_t> patchedData;
-	if(ipsData.size() > 0 && IpsPatcher::PatchBuffer(ipsData, _fdsRawData, patchedData)) {
-		loader.LoadDiskData(patchedData, _fdsDiskSides, _fdsDiskHeaders);
-	} else {
-		loader.LoadDiskData(_fdsRawData, _fdsDiskSides, _fdsDiskHeaders);
+	if(!ipsData.empty() && IpsPatcher::PatchBuffer(ipsData, _fdsRawData, patchedData)) {
+		vector<vector<uint8_t>> sides;
+		vector<vector<uint8_t>> headers;
+		FdsLoader().LoadDiskData(patchedData, sides, headers);
+		if(sides.size() == _orgDiskSides.size()) {
+			_fdsDiskSides.swap(sides);
+			_fdsDiskHeaders.swap(headers);
+		}
 	}
+}
+
+void FDS::SetIpsOwner(bool frontendOwnsIps, bool allowNativeIpsWrite)
+{
+	_frontendOwnsIps = frontendOwnsIps;
+	_allowNativeIpsWrite = allowNativeIpsWrite;
+	_deferIpsLoad = false;
+	if(!frontendOwnsIps)
+		LoadLegacyIps();
+}
+
+void FDS::KeepMountedDisk(FDS& previous)
+{
+	_frontendOwnsIps = previous._frontendOwnsIps;
+	_allowNativeIpsWrite = previous._allowNativeIpsWrite;
+	_fdsDiskSides = std::move(previous._fdsDiskSides);
+	_fdsDiskHeaders = std::move(previous._fdsDiskHeaders);
+	_saveBlob = std::move(previous._saveBlob);
+	_needSave = previous._needSave;
+}
+
+size_t FDS::GetSaveBlobSize()
+{
+	if(_saveBlob.empty())
+		_saveBlob = CreateIpsPatch();
+	return _saveBlob.size();
+}
+
+size_t FDS::GetDiskStateSizeReserve() const
+{
+	size_t reserve = 0;
+	//IPS adds at most five record bytes for each changed byte
+	for(const auto& side : _orgDiskSides)
+		reserve += 6 * side.size();
+	return reserve;
+}
+
+bool FDS::CopySaveBlob(void* data, size_t size)
+{
+	if(!data || !size || size != _saveBlob.size())
+		return false;
+	memcpy(data, _saveBlob.data(), size);
+	return true;
+}
+
+bool FDS::LoadSaveBlob(const void* data, size_t size)
+{
+	vector<uint8_t> patchedData = _fdsRawData;
+	if(patchedData.size() < 4 || !IpsPatcher::PatchFixedBuffer(data, size, patchedData))
+		return false;
+	bool hasHeader = memcmp(_fdsRawData.data(), "FDS\x1a", 4) == 0;
+	if(hasHeader != (memcmp(patchedData.data(), "FDS\x1a", 4) == 0))
+		return false;
+
+	vector<vector<uint8_t>> sides;
+	vector<vector<uint8_t>> headers;
+	bool complete = FdsLoader().LoadDiskData(patchedData, sides, headers, &_fdsRawData);
+	//A save may not break a block that the image holds whole
+	if((!complete && _orgDiskComplete) || sides.size() != _orgDiskSides.size())
+		return false;
+	//Save states diff each side against its original, so keep the length.
+	//Adding or removing files moves the gaps: only a gap may be cut.
+	for(size_t i = 0; i < sides.size(); i++) {
+		size_t length = _orgDiskSides[i].size();
+		for(size_t j = length; j < sides[i].size(); j++) {
+			if(sides[i][j])
+				return false;
+		}
+		sides[i].resize(length);
+	}
+
+	_fdsDiskSides.swap(sides);
+	_fdsDiskHeaders.swap(headers);
+	const auto* bytes = static_cast<const uint8_t*>(data);
+	_saveBlob.assign(bytes, bytes + size);
+	_needSave = false;
+	return true;
 }
 
 vector<uint8_t> FDS::CreateIpsPatch()
@@ -56,12 +132,15 @@ vector<uint8_t> FDS::CreateIpsPatch()
 	FdsLoader loader;
 	bool needHeader = (memcmp(_fdsRawData.data(), "FDS\x1a", 4) == 0);
 	vector<uint8_t> newData = loader.RebuildFdsFile(_fdsDiskSides, needHeader);	
+	//Bytes past the sides the image declares are not disk data
+	if(newData.size() < _fdsRawData.size())
+		newData.insert(newData.end(), _fdsRawData.begin() + newData.size(), _fdsRawData.end());
 	return IpsPatcher::CreatePatch(_fdsRawData, newData);
 }
 
 void FDS::SaveBattery()
 {
-	if(_needSave) {
+	if(_needSave && !_frontendOwnsIps && _allowNativeIpsWrite) {
 		vector<uint8_t> ipsData = CreateIpsPatch();
 		_console->GetBatteryManager()->SaveBattery(".ips", ipsData.data(), (uint32_t)ipsData.size());
 		_needSave = false;
@@ -97,6 +176,7 @@ void FDS::WriteFdsDisk(uint8_t value)
 	if(currentValue != value) {
 		_fdsDiskSides[_diskNumber][_diskPosition - 2] = value;
 		_needSave = true;
+		_saveBlob.clear();
 	}
 }
 
@@ -511,6 +591,7 @@ void FDS::StreamState(bool saving)
 			Stream(data);
 			IpsPatcher::PatchBuffer(ipsData, _orgDiskSides[i], _fdsDiskSides[i]);
 		}
+		_saveBlob.clear();
 
 		//Make sure we disable fast forwarding when loading a state
 		//Otherwise it's possible to get stuck in fast forward mode
@@ -521,7 +602,8 @@ void FDS::StreamState(bool saving)
 FDS::~FDS()
 {
 	//Restore emulation speed to normal when closing
-	_settings->ClearFlags(EmulationFlags::ForceMaxSpeed);
+	if(_settings)
+		_settings->ClearFlags(EmulationFlags::ForceMaxSpeed);
 }
 
 ConsoleFeatures FDS::GetAvailableFeatures()

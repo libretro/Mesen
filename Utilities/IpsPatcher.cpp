@@ -125,7 +125,49 @@ bool IpsPatcher::PatchBuffer(std::istream &ipsFile, vector<uint8_t> &input, vect
 	return true;
 }
 
-vector<uint8_t> IpsPatcher::CreatePatch(vector<uint8_t> originalData, vector<uint8_t> newData)
+bool IpsPatcher::PatchFixedBuffer(const void* ipsData, size_t size, vector<uint8_t>& image)
+{
+	const uint8_t* patch = static_cast<const uint8_t*>(ipsData);
+	if(!patch || size < 8 || memcmp(patch, "PATCH", 5) != 0)
+		return false;
+
+	size_t pos = 5;
+	while(size - pos >= 3) {
+		if(memcmp(patch + pos, "EOF", 3) == 0) {
+			if(size - pos == 3)
+				return true;
+			if(size - pos != 6)
+				return false;
+			size_t finalSize = (size_t(patch[pos + 3]) << 16) | (size_t(patch[pos + 4]) << 8) | patch[pos + 5];
+			return finalSize >= image.size();
+		}
+
+		size_t address = (size_t(patch[pos]) << 16) | (size_t(patch[pos + 1]) << 8) | patch[pos + 2];
+		pos += 3;
+		if(size - pos < 2 || address >= image.size())
+			return false;
+
+		size_t length = (size_t(patch[pos]) << 8) | patch[pos + 1];
+		pos += 2;
+		if(length) {
+			if(length > size - pos || length > image.size() - address)
+				return false;
+			memcpy(image.data() + address, patch + pos, length);
+			pos += length;
+		} else {
+			if(size - pos < 3)
+				return false;
+			size_t count = (size_t(patch[pos]) << 8) | patch[pos + 1];
+			if(count > image.size() - address)
+				return false;
+			memset(image.data() + address, patch[pos + 2], count);
+			pos += 3;
+		}
+	}
+	return false;
+}
+
+vector<uint8_t> IpsPatcher::CreatePatch(const vector<uint8_t>& originalData, const vector<uint8_t>& newData)
 {
 	assert(originalData.size() == newData.size());
 
@@ -141,7 +183,7 @@ vector<uint8_t> IpsPatcher::CreatePatch(vector<uint8_t> originalData, vector<uin
 		if(i < len) {
 			IpsRecord patchRecord;
 			uint8_t rleByte = newData[i];
-			uint8_t rleCount = 0;
+			uint16_t rleCount = 0;
 			bool createRleRecord = false;
 			patchRecord.Address = (uint32_t)i;
 			patchRecord.Length = 0;
@@ -175,7 +217,8 @@ vector<uint8_t> IpsPatcher::CreatePatch(vector<uint8_t> originalData, vector<uin
 				patchRecord.RepeatCount = rleCount;
 				patchRecord.Value = rleByte;
 			} else {
-				patchRecord.Replacement = vector<uint8_t>(&newData[patchRecord.Address], &newData[patchRecord.Address + patchRecord.Length]);
+				auto start = newData.begin() + patchRecord.Address;
+				patchRecord.Replacement.assign(start, start + patchRecord.Length);
 			}
 			patchRecord.WriteRecord(patchFile);
 		}
