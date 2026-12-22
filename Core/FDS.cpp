@@ -56,6 +56,9 @@ vector<uint8_t> FDS::CreateIpsPatch()
 	FdsLoader loader;
 	bool needHeader = (memcmp(_fdsRawData.data(), "FDS\x1a", 4) == 0);
 	vector<uint8_t> newData = loader.RebuildFdsFile(_fdsDiskSides, needHeader);	
+	//Bytes past the sides the image declares are not disk data
+	if(newData.size() < _fdsRawData.size())
+		newData.insert(newData.end(), _fdsRawData.begin() + newData.size(), _fdsRawData.end());
 	return IpsPatcher::CreatePatch(_fdsRawData, newData);
 }
 

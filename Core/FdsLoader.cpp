@@ -8,7 +8,7 @@
 #include "GameDatabase.h"
 #include "EmulationSettings.h"
 
-void FdsLoader::AddGaps(vector<uint8_t>& diskSide, uint8_t * readBuffer)
+bool FdsLoader::AddGaps(vector<uint8_t>& diskSide, const uint8_t* readBuffer)
 {
 	//Start image with 28300 bits of gap
 	diskSide.insert(diskSide.end(), 28300 / 8, 0);
@@ -20,9 +20,16 @@ void FdsLoader::AddGaps(vector<uint8_t>& diskSide, uint8_t * readBuffer)
 			case 1: blockLength = 56; break; //Disk header
 			case 2: blockLength = 2; break; //File count
 			case 3: blockLength = 16; break; //File header
-			case 4: blockLength = 1 + readBuffer[j - 3] + readBuffer[j - 2] * 0x100; break;
-			default: return; //End parsing when we encounter an invalid block type (This is what Nestopia apppears to do)
+			case 4:
+				if(j < 3)
+					return false;
+				blockLength = 1 + readBuffer[j - 3] + readBuffer[j - 2] * 0x100;
+				break;
+			default: return true; //End parsing when we encounter an invalid block type (This is what Nestopia apppears to do)
 		}
+
+		if(blockLength > FdsDiskSideCapacity - j)
+			return false;
 
 		if(blockType == 0) {
 			diskSide.push_back(blockType);
@@ -40,6 +47,7 @@ void FdsLoader::AddGaps(vector<uint8_t>& diskSide, uint8_t * readBuffer)
 
 		j += blockLength;
 	}
+	return true;
 }
 
 std::function<bool(const string&, vector<uint8_t>&)> FdsLoader::ReadBiosFile;
@@ -75,7 +83,7 @@ vector<uint8_t> FdsLoader::LoadBios()
 	return {};
 }
 
-vector<uint8_t> FdsLoader::RebuildFdsFile(vector<vector<uint8_t>> diskData, bool needHeader)
+vector<uint8_t> FdsLoader::RebuildFdsFile(const vector<vector<uint8_t>>& diskData, bool needHeader)
 {
 	vector<uint8_t> output;
 	output.reserve(diskData.size() * FdsDiskSideCapacity + 16);
@@ -85,11 +93,11 @@ vector<uint8_t> FdsLoader::RebuildFdsFile(vector<vector<uint8_t>> diskData, bool
 		output.insert(output.end(), header, header + sizeof(header));
 	}
 
-	for(vector<uint8_t> &diskSide : diskData) {
+	for(const vector<uint8_t>& diskSide : diskData) {
 		bool inGap = true;
 		size_t i = 0, len = diskSide.size();
+		size_t sideStart = output.size();
 		size_t gapNeeded = FdsDiskSideCapacity;
-		uint32_t fileSize = 0;
 		while(i < len) {
 			if(inGap) {
 				if(diskSide[i] == 0x80) {
@@ -101,9 +109,17 @@ vector<uint8_t> FdsLoader::RebuildFdsFile(vector<vector<uint8_t>> diskData, bool
 				switch(diskSide[i]) {
 					case 1: blockLength = 56; break; //Disk header
 					case 2: blockLength = 2; break; //File count
-					case 3: blockLength = 16; fileSize = diskSide[i + 13] + diskSide[i + 14] * 0x100;  break; //File header
-					case 4: blockLength = 1 + fileSize; break;
+					case 3: blockLength = 16; break; //File header
+					case 4:
+						//Same rule as AddGaps, so a side it loaded rebuilds to the same bytes
+						if(output.size() - sideStart < 3)
+							blockLength = 0;
+						else
+							blockLength = 1 + output[output.size() - 3] + output[output.size() - 2] * 0x100;
+						break;
 				}
+				if(!blockLength || blockLength > len - i || blockLength > gapNeeded)
+					break;
 				output.insert(output.end(), &diskSide[i], &diskSide[i] + blockLength);
 				gapNeeded -= blockLength;
 				i += blockLength;
@@ -118,25 +134,37 @@ vector<uint8_t> FdsLoader::RebuildFdsFile(vector<vector<uint8_t>> diskData, bool
 	return output;
 }
 
-void FdsLoader::LoadDiskData(vector<uint8_t>& romFile, vector<vector<uint8_t>>& diskData, vector<vector<uint8_t>>& diskHeaders)
+bool FdsLoader::LoadDiskData(const vector<uint8_t>& romFile, vector<vector<uint8_t>>& diskData, vector<vector<uint8_t>>& diskHeaders)
 {
 	uint8_t numberOfSides = 0;
 	size_t fileOffset = 0;
-	bool hasHeader = memcmp(romFile.data(), "FDS\x1a", 4) == 0;
+	bool hasHeader = romFile.size() >= 4 && memcmp(romFile.data(), "FDS\x1a", 4) == 0;
 	if(hasHeader) {
+		if(romFile.size() < 16)
+			return false;
 		numberOfSides = romFile[4];
 		fileOffset = 16;
 	} else {
 		numberOfSides = (uint8_t)(romFile.size() / 65500);
 	}
 
+	//Some dumps declare more sides than they hold
+	size_t sidesPresent = (romFile.size() - fileOffset) / FdsDiskSideCapacity;
+	if(numberOfSides > sidesPresent)
+		numberOfSides = (uint8_t)sidesPresent;
+	if(!numberOfSides)
+		return false;
+
+	bool complete = true;
 	for(uint32_t i = 0; i < numberOfSides; i++) {
 		diskData.push_back(vector<uint8_t>());
 		vector<uint8_t> &fdsDiskImage = diskData.back();
 
 		diskHeaders.push_back(vector<uint8_t>(romFile.data() + fileOffset + 1, romFile.data() + fileOffset + 57));
 
-		AddGaps(fdsDiskImage, &romFile[fileOffset]);
+		//A block that does not fit ends its side
+		if(!AddGaps(fdsDiskImage, &romFile[fileOffset]))
+			complete = false;
 		fileOffset += FdsDiskSideCapacity;
 
 		//Ensure the image is 65500 bytes
@@ -144,6 +172,7 @@ void FdsLoader::LoadDiskData(vector<uint8_t>& romFile, vector<vector<uint8_t>>& 
 			fdsDiskImage.resize(FdsDiskSideCapacity);
 		}
 	}
+	return complete;
 }
 
 void FdsLoader::LoadRom(RomData& romData, vector<uint8_t>& romFile)
