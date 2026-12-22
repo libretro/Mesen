@@ -111,7 +111,8 @@ public:
 
 	bool Initialize(string romFile, string patchFile = "");
 	bool Initialize(VirtualFile &romFile);
-	bool Initialize(VirtualFile &romFile, VirtualFile &patchFile, bool forPowerCycle = false);
+	bool Initialize(VirtualFile &romFile, VirtualFile &patchFile, bool forPowerCycle = false,
+		bool deferFdsIps = false, bool reloading = false);
 
 	void SaveBatteries();
 

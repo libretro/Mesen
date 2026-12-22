@@ -134,7 +134,8 @@ vector<uint8_t> FdsLoader::RebuildFdsFile(const vector<vector<uint8_t>>& diskDat
 	return output;
 }
 
-bool FdsLoader::LoadDiskData(const vector<uint8_t>& romFile, vector<vector<uint8_t>>& diskData, vector<vector<uint8_t>>& diskHeaders)
+bool FdsLoader::LoadDiskData(const vector<uint8_t>& romFile, vector<vector<uint8_t>>& diskData,
+	vector<vector<uint8_t>>& diskHeaders, const vector<uint8_t>* original)
 {
 	uint8_t numberOfSides = 0;
 	size_t fileOffset = 0;
@@ -157,6 +158,8 @@ bool FdsLoader::LoadDiskData(const vector<uint8_t>& romFile, vector<vector<uint8
 
 	bool complete = true;
 	for(uint32_t i = 0; i < numberOfSides; i++) {
+		if(original && fileOffset < original->size() && (*original)[fileOffset] == 1 && romFile[fileOffset] != 1)
+			return false;
 		diskData.push_back(vector<uint8_t>());
 		vector<uint8_t> &fdsDiskImage = diskData.back();
 

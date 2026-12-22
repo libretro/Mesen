@@ -19,6 +19,8 @@
 #include "../Core/GameDatabase.h"
 #include "../Core/SoundMixer.h"
 #include "../Core/FdsLoader.h"
+#include "../Core/FDS.h"
+#include "../Core/BatteryManager.h"
 #include "../Utilities/FolderUtilities.h"
 #include "../Utilities/HexUtilities.h"
 
@@ -1075,6 +1077,75 @@ extern "C" {
 		}
 	}
 
+#ifdef RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE
+	static size_t RETRO_CALLCONV fds_blob_size(unsigned item)
+	{
+		auto* disk = dynamic_cast<FDS*>(_console->GetMapper());
+		return item == 0 && disk ? disk->GetSaveBlobSize() : 0;
+	}
+
+	static bool RETRO_CALLCONV fds_blob_save(unsigned item, void* data, size_t size)
+	{
+		auto* disk = dynamic_cast<FDS*>(_console->GetMapper());
+		return item == 0 && disk && disk->CopySaveBlob(data, size);
+	}
+
+	static bool RETRO_CALLCONV fds_blob_load(unsigned item, const void* data, size_t size)
+	{
+		auto* disk = dynamic_cast<FDS*>(_console->GetMapper());
+		return item == 0 && disk && disk->LoadSaveBlob(data, size);
+	}
+
+	static bool register_fds_save(const retro_save_frontend_interface& frontend, bool hasSaveFolder)
+	{
+		const uint64_t storage = RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BLOB);
+		if(!(frontend.storage_kinds & storage)
+				|| !(frontend.item_flags & RETRO_SAVE_FLAG_RAW_ONLY) || !frontend.get_path)
+			return false;
+
+		//Without a save folder from the frontend, Mesen saves in <system>/Saves
+		string path = _console->GetBatteryManager()->GetBatteryName(".ips");
+		//A name that still holds a path (a '/' path on Windows) stays with the native writer
+		if(path.find_first_of("/\\:") != string::npos)
+			return false;
+		if(!hasSaveFolder)
+			path = "Saves/" + path;
+		retro_save_item item = {};
+		item.id = "fds_ips";
+		item.label = "FDS disk changes";
+		item.path = path.c_str();
+		item.storage = RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+		item.scope = RETRO_SAVE_SCOPE_GAME;
+		item.root = hasSaveFolder ? RETRO_SAVE_ROOT_SAVE_DIR : RETRO_SAVE_ROOT_SYSTEM_DIR;
+		item.flags = RETRO_SAVE_FLAG_RAW_ONLY;
+		item.legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+		item.role = RETRO_SAVE_ROLE_PROGRESS;
+		item.state_relation = RETRO_SAVE_STATE_LOAD_OVERWRITES;
+		item.write_timing = RETRO_SAVE_WRITE_FRONTEND;
+
+		retro_save_interface iface = {};
+		iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+		iface.item_size = sizeof(item);
+		iface.num_items = 1;
+		iface.items = &item;
+		iface.blob_size = fds_blob_size;
+		iface.blob_save = fds_blob_save;
+		iface.blob_load = fds_blob_load;
+		char resolved[1];
+		return env_cb(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &iface)
+			&& frontend.get_path(0, resolved, sizeof(resolved)) != 0;
+	}
+
+	static bool get_save_frontend(retro_save_frontend_interface& frontend)
+	{
+		frontend.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+		frontend.storage_kinds = RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BLOB);
+		frontend.item_flags = RETRO_SAVE_FLAG_RAW_ONLY;
+		return env_cb(RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &frontend)
+			&& frontend.interface_version == RETRO_SAVE_INTERFACE_VERSION;
+	}
+#endif
+
 	RETRO_API bool retro_load_game(const struct retro_game_info *game)
 	{
 		char *saveFolder = NULL;
@@ -1145,9 +1216,23 @@ extern "C" {
 
 		// Load content
 		VirtualFile romData(gameData, gameSize, gamePath);
+#ifdef RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE
+		retro_save_frontend_interface frontend = {};
+		bool supported = get_save_frontend(frontend);
+		bool allowNativeWrite = !supported || frontend.instance == RETRO_SAVE_INSTANCE_PRIMARY;
+		_console->GetBatteryManager()->SetPersistenceEnabled(allowNativeWrite);
+		VirtualFile patch;
+		bool result = _console->Initialize(romData, patch, false, true);
+#else
 		bool result = _console->Initialize(romData);
+#endif
 
 		if(result) {
+			auto* disk = dynamic_cast<FDS*>(_console->GetMapper());
+#ifdef RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE
+			if(disk)
+				disk->SetIpsOwner(supported && register_fds_save(frontend, saveFolder && *saveFolder), allowNativeWrite);
+#endif
 			//Set default dipswitches for some VS System games
 			switch(_console->GetRomInfo().Hash.PrgCrc32) {
 				case 0x8850924B: _console->GetSettings()->SetDipSwitches(32); break; //VS Tetris
@@ -1165,7 +1250,8 @@ extern "C" {
 			_console->GetSaveStateManager()->SaveState(ss);
 
 			//Round up to the next 1kb multiple
-			_saveStateSize = ((ss.str().size() * 2) + 0x400) & ~0x3FF;
+			size_t reserve = disk ? disk->GetDiskStateSizeReserve() : 0;
+			_saveStateSize = ((ss.str().size() * 2) + reserve + 0x400) & ~0x3FF;
 			retro_set_memory_maps();
 		}
 
