@@ -141,7 +141,7 @@ vector<uint8_t> IpsPatcher::CreatePatch(vector<uint8_t> originalData, vector<uin
 		if(i < len) {
 			IpsRecord patchRecord;
 			uint8_t rleByte = newData[i];
-			uint8_t rleCount = 0;
+			uint16_t rleCount = 0;
 			bool createRleRecord = false;
 			patchRecord.Address = (uint32_t)i;
 			patchRecord.Length = 0;
@@ -175,7 +175,8 @@ vector<uint8_t> IpsPatcher::CreatePatch(vector<uint8_t> originalData, vector<uin
 				patchRecord.RepeatCount = rleCount;
 				patchRecord.Value = rleByte;
 			} else {
-				patchRecord.Replacement = vector<uint8_t>(&newData[patchRecord.Address], &newData[patchRecord.Address + patchRecord.Length]);
+				auto start = newData.begin() + patchRecord.Address;
+				patchRecord.Replacement.assign(start, start + patchRecord.Length);
 			}
 			patchRecord.WriteRecord(patchFile);
 		}
